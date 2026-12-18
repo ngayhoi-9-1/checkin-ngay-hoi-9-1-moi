@@ -1,0 +1,263 @@
+
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CHECK-IN NGÀY HỘI 9/1</title>
+<script src="https://unpkg.com/html5-qrcode"></script>
+<style>
+*{box-sizing:border-box}
+body{
+  margin:0;padding:18px;
+  font-family:Arial,sans-serif;
+  background:#f1f5f9;color:#172554
+}
+.container{
+  max-width:520px;margin:auto;
+  background:white;padding:22px;
+  border-radius:18px;
+  box-shadow:0 4px 18px #0001
+}
+h2{text-align:center;color:#075985;margin:5px 0}
+.sub{text-align:center;color:#64748b;margin-bottom:20px}
+button{
+  width:100%;padding:14px;margin-top:12px;
+  border:0;border-radius:10px;
+  background:#0284c7;color:white;
+  font-size:16px;font-weight:bold
+}
+button:disabled{opacity:.5}
+input{
+  width:100%;padding:13px;margin-top:10px;
+  border:1px solid #cbd5e1;border-radius:9px;
+  font-size:16px
+}
+#reader{width:100%;margin-top:15px}
+#result{
+  margin-top:18px;padding:15px;
+  border-radius:10px;background:#f1f5f9;
+  line-height:1.7;overflow-wrap:anywhere
+}
+.success{background:#dcfce7!important;color:#166534}
+.error{background:#fee2e2!important;color:#991b1b}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<div class="container">
+  <h2>NGÀY HỘI 9/1</h2>
+  <div class="sub">HỆ THỐNG CHECK-IN NHẬN KEM</div>
+
+  <label><b>Người xác nhận</b></label>
+  <input id="operator" placeholder="Nhập tên người xác nhận">
+
+  <label><b>Mã xác nhận ban tổ chức</b></label>
+  <input id="pin" type="password" placeholder="Nhập mã PIN">
+
+  <button onclick="startScan()">📷 BẮT ĐẦU QUÉT QR</button>
+
+  <div id="reader"></div>
+
+  <hr style="border:0;border-top:1px solid #e2e8f0;margin:20px 0">
+
+  <b>Hoặc nhập mã QR thủ công</b>
+  <input id="manualToken" placeholder="Dán mã QR vào đây">
+  <button onclick="checkManual()">KIỂM TRA MÃ</button>
+
+  <div id="result">Đang chờ quét mã QR...</div>
+
+  <button id="confirmBtn" class="hidden" onclick="confirmRedeem()">
+    XÁC NHẬN ĐÃ NHẬN KEM
+  </button>
+</div>
+
+<script>
+const API = 'https://script.google.com/macros/s/AKfycbw3A4CYiFAf1G71CI5zJoCHrCtjrVB5lFiWPe1PMZUIMTmv1PQFATAuF4Qi7kqQiP1IVw/exec';
+
+let scanner = null;
+let currentToken = '';
+let busy = false;
+let callbackCount = 0;
+
+function show(message,type=''){
+  const box=document.getElementById('result');
+  box.className=type;
+  box.innerHTML=message;
+}
+
+function callAPI(params){
+  return new Promise((resolve,reject)=>{
+    const callback='qrCallback'+(++callbackCount);
+    const script=document.createElement('script');
+    let finished=false;
+
+    const timer=setTimeout(()=>{
+      finish();
+      reject(new Error('Hết thời gian kết nối Google Apps Script.'));
+    },15000);
+
+    function finish(){
+      if(finished)return;
+      finished=true;
+      clearTimeout(timer);
+      delete window[callback];
+      script.remove();
+    }
+
+    window[callback]=data=>{
+      finish();
+      resolve(data);
+    };
+
+    const query=new URLSearchParams({
+      ...params,
+      api:'1',
+      callback:callback
+    });
+
+    script.src=API+'?'+query.toString();
+    script.onerror=()=>{
+      finish();
+      reject(new Error('Không kết nối được Google Apps Script.'));
+    };
+    document.body.appendChild(script);
+  });
+}
+
+function extractToken(text){
+  text=String(text||'').trim();
+
+  try{
+    const url=new URL(text);
+    if(url.searchParams.get('token')){
+      return url.searchParams.get('token');
+    }
+  }catch(e){}
+
+  return text;
+}
+
+async function checkToken(raw){
+  if(busy)return;
+  busy=true;
+
+  currentToken=extractToken(raw);
+  document.getElementById('confirmBtn').classList.add('hidden');
+  show('Đang kiểm tra mã QR...');
+
+  try{
+    const data=await callAPI({
+      action:'lookup',
+      token:currentToken
+    });
+
+    if(!data.ok){
+      show(data.message||'Không tìm thấy thông tin đăng ký.','error');
+      return;
+    }
+
+    let html='<b>HỌ VÀ TÊN:</b> '+escapeHTML(data.name)+
+      '<br><b>TRƯỜNG:</b> '+escapeHTML(data.school)+
+      '<br><b>TRẠNG THÁI:</b> '+escapeHTML(data.status);
+
+    if(data.redeemedAt){
+      html+='<br><b>Thời gian nhận:</b> '+escapeHTML(data.redeemedAt);
+    }
+
+    if(data.status==='ĐÃ NHẬN KEM'){
+      show(html+'<br><br><b>MÃ NÀY ĐÃ ĐƯỢC SỬ DỤNG!</b>','error');
+    }else{
+      show(html,'success');
+      document.getElementById('confirmBtn').classList.remove('hidden');
+    }
+  }catch(error){
+    show(escapeHTML(error.message),'error');
+  }finally{
+    busy=false;
+  }
+}
+
+function escapeHTML(value){
+  return String(value??'').replace(/[&<>"']/g,c=>({
+    '&':'&amp;','<':'&lt;','>':'&gt;',
+    '"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+
+async function startScan(){
+  if(scanner){
+    try{await scanner.stop()}catch(e){}
+    scanner=null;
+  }
+
+  show('Đang mở camera...');
+
+  try{
+    scanner=new Html5Qrcode('reader');
+    await scanner.start(
+      {facingMode:'environment'},
+      {fps:10,qrbox:{width:240,height:240}},
+      async decodedText=>{
+        if(busy)return;
+        await scanner.stop();
+        await checkToken(decodedText);
+      },
+      ()=>{}
+    );
+    show('Camera đã sẵn sàng. Hãy đưa mã QR vào khung quét.');
+  }catch(error){
+    show('Không mở được camera. Hãy cấp quyền camera cho trình duyệt. '+escapeHTML(error),'error');
+  }
+}
+
+function checkManual(){
+  const token=document.getElementById('manualToken').value.trim();
+  if(!token){
+    show('Vui lòng nhập mã QR.','error');
+    return;
+  }
+  checkToken(token);
+}
+
+async function confirmRedeem(){
+  if(!currentToken)return;
+
+  const operator=document.getElementById('operator').value.trim();
+  const pin=document.getElementById('pin').value.trim();
+
+  if(!operator||!pin){
+    show('Vui lòng nhập tên người xác nhận và mã PIN.','error');
+    return;
+  }
+
+  if(!confirm('Xác nhận người này đã nhận kem?'))return;
+
+  const btn=document.getElementById('confirmBtn');
+  btn.disabled=true;
+  show('Đang xác nhận...');
+
+  try{
+    const data=await callAPI({
+      action:'confirm',
+      token:currentToken,
+      operator:operator,
+      pin:pin
+    });
+
+    if(data.ok){
+      show('<b>'+escapeHTML(data.message)+'</b><br>Thời gian: '+
+        escapeHTML(data.redeemedAt||''),'success');
+      currentToken='';
+    }else{
+      show(escapeHTML(data.message||'Không thể xác nhận.'),'error');
+    }
+  }catch(error){
+    show(escapeHTML(error.message),'error');
+  }finally{
+    btn.disabled=false;
+  }
+}
+</script>
+</body>
+</html>
